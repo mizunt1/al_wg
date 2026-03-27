@@ -22,11 +22,11 @@ from acquisitions import (Random, UniformSources,
                           EntropyPerSource, AccuracyPerSource, Entropy,
                           EntropyUniformSources, MI,
                           EntropyPerSourceNLargest, EntropyPerSourceOrdered,
-                          EntropyBatch)
+                          EntropyBatch, Badge, CoreSet)
 
 from data_loading import (waterbirds_n_sources, celeba_n_sources,
                           cmnist_n_sources, camelyon17, camelyon17_ood, cmnist_n_sources_ood,
-                          fmow, fmow_ood, cmnist_10_n_sources, camelyon17_2sources)
+                          fmow_ood, cmnist_10_n_sources, camelyon17_2sources)
 from torch.utils.data import ConcatDataset, DataLoader
 import arguments
 
@@ -61,7 +61,7 @@ def main(args):
                                                                            n_maj_sources=args.n_maj_sources,
                                                                            metadata_path='metadata_larger.csv',
                                                                            root_dir="/network/scratch/m/"
-                                                                           "mizu.nishikawa-toomey/waterbird_larger")
+                                                                           "mizu.nishikawa-toomey/waterbirds_larger")
         num_groups = 4
         num_sources = args.n_maj_sources + 1
     if args.data_mode == 'celeba':
@@ -135,15 +135,6 @@ def main(args):
         num_sources = 4
         num_sources = 4
         group_string_map_test = dataset.group_string_map_test
-
-    if args.data_mode == 'fmow':
-        source_proportions = args.source_proportions
-        print(source_proportions)
-        to_log.update({'source_proportions': source_proportions})
-        dataset, training_data_dict, test_data_dict = fmow(max_training_data_size=args.max_training_data_size,
-                                                           source_proportions=source_proportions)
-        #source_string_map = {str(key): key for key, value in training_data_dict.items()}
-        #dataset.set_source_string_map(source_string_map)
 
     if args.data_mode == 'fmow_ood':
         source_proportions = args.source_proportions
@@ -219,7 +210,9 @@ def main(args):
                                                     al_size=args.al_size, mode='softrank'),
         'entropy_per_point_soft_max': EntropyBatch(al_data=al_data,
                                                    al_size=args.al_size, mode='softmax'),
-        'entropy_per_point_power': EntropyBatch(al_data=al_data, al_size=args.al_size, mode='power')}
+        'entropy_per_point_power': EntropyBatch(al_data=al_data, al_size=args.al_size, mode='power'),
+        'badge': Badge(al_data=al_data, al_size=args.al_size),
+        'coreset': CoreSet(al_data=al_data, al_size=args.al_size)}
         
 
     
