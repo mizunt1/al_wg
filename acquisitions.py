@@ -11,6 +11,7 @@ from stochastic_acquisition import get_stochastic_samples
 import torch
 from torch.nn import functional as F
 from sklearn.metrics import pairwise_distances
+from torch.utils.data import TensorDataset, DataLoader
 
 class ActiveLearningAcquisitions(ABC):
     @abstractmethod
@@ -385,7 +386,7 @@ class Badge(ActiveLearningAcquisitions):
         model.eval()
         with torch.no_grad():
             for batch in pool_loader:
-                data = batch[0].to(device)
+                data = batch['data'].to(device)
                 # get penultimate layer embeddings
                 emb = model.deterministic_forward_impl(data)
                 # get class probabilities through the full forward pass
@@ -453,7 +454,7 @@ class CoreSet(ActiveLearningAcquisitions):
             embs = []
             with torch.no_grad():
                 for batch in loader:
-                    data = batch[0].to(device)
+                    data = batch['data'].to(device)
                     emb = model.deterministic_forward_impl(data)
                     embs.append(emb.cpu().numpy())
             return np.concatenate(embs, axis=0)
@@ -468,6 +469,185 @@ class CoreSet(ActiveLearningAcquisitions):
     def return_indices(self):
         chosen = _furthest_first(
             self.pool_embs, self.train_embs, self.al_size)
+        return self.pool_indices[chosen]
+
+
+def _bait_inverse(mat):
+    """Numerically stable matrix inverse using torch.linalg.solve."""
+    I = torch.eye(mat.size(-1), dtype=mat.dtype, device=mat.device).expand_as(mat)
+    return torch.linalg.solve(mat, I)
+
+
+@torch.no_grad()
+def _get_exp_grad_representations(logits, features, device='cpu'):
+    """Compute expected gradient representations for BAIT.
+
+    For each sample, computes sqrt(p(y|x)) * (e_y - p(y|x)) otimes features,
+    giving a (num_samples, num_classes, num_classes * feature_dim) tensor.
+    """
+    probas = logits.softmax(-1).to(device)
+    features = features.to(device)
+    num_classes = logits.size(-1)
+    # factor[c, n, :] = e_c - p(y|x_n)
+    factor = (torch.eye(num_classes, device=device)[:, None] - probas)
+    # outer product with features, then flatten last two dims
+    embedding_batch = torch.einsum("jnh,nd->njhd", factor, features).flatten(2)
+    # weight by sqrt(p(y|x))
+    embedding_batch = torch.sqrt(probas)[:, :, None] * embedding_batch
+    return embedding_batch
+
+
+@torch.no_grad()
+def _bait_select_forward_backward(repr_unlabeled, acq_size, fisher_all,
+                                  fisher_labeled, lmb=1, num_labeled=0, device='cpu'):
+    """Greedy forward selection (2x oversample) then backward pruning for BAIT."""
+    dim = repr_unlabeled.shape[-1]
+    rank = repr_unlabeled.shape[-2]
+
+    currentInv = _bait_inverse(
+        lmb * torch.eye(dim, device=device) +
+        fisher_labeled.to(device) * num_labeled / (num_labeled + acq_size)
+    )
+    repr_unlabeled = repr_unlabeled * np.sqrt(acq_size / (num_labeled + acq_size))
+
+    fisher_all = fisher_all.to(device)
+    currentInv = currentInv.to(device)
+
+    indsAll = []
+    over_sample = 2
+    # Forward selection
+    for i in range(int(over_sample * acq_size)):
+        xt_ = repr_unlabeled.to(device)
+        innerInv = _bait_inverse(
+            torch.eye(rank, device=device) + xt_ @ currentInv @ xt_.transpose(1, 2))
+        innerInv[torch.where(torch.isinf(innerInv))] = (
+            torch.sign(innerInv[torch.where(torch.isinf(innerInv))]) * np.finfo('float32').max)
+        traceEst = torch.diagonal(
+            xt_ @ currentInv @ fisher_all @ currentInv @ xt_.transpose(1, 2) @ innerInv,
+            dim1=-2, dim2=-1).sum(-1)
+        traceEst = traceEst.detach().cpu().numpy()
+        for j in np.argsort(traceEst)[::-1]:
+            if j not in indsAll:
+                ind = j
+                break
+        indsAll.append(ind)
+
+        # Low-rank update
+        del xt_
+        torch.cuda.empty_cache()
+        xt_ = repr_unlabeled[ind].unsqueeze(0).to(device)
+        innerInv = _bait_inverse(
+            torch.eye(rank, device=device) + xt_ @ currentInv @ xt_.transpose(1, 2))
+        currentInv = (currentInv - currentInv @ xt_.transpose(1, 2) @ innerInv @ xt_ @ currentInv)[0]
+        del xt_, innerInv
+        torch.cuda.empty_cache()
+
+    # Backward pruning
+    for i in range(len(indsAll) - acq_size):
+        xt_ = repr_unlabeled[indsAll].to(device)
+        mat = -1 * torch.eye(rank, device=device) + xt_ @ currentInv @ xt_.transpose(1, 2)
+        innerInv = _bait_inverse(mat)
+        traceEst = torch.diagonal(
+            xt_ @ currentInv @ fisher_all @ currentInv @ xt_.transpose(1, 2) @ innerInv,
+            dim1=-2, dim2=-1).sum(-1)
+        delInd = torch.argmin(-1 * traceEst).item()
+
+        xt_ = repr_unlabeled[indsAll[delInd]].unsqueeze(0).to(device)
+        innerInv = _bait_inverse(
+            -1 * torch.eye(rank, device=device) + xt_ @ currentInv @ xt_.transpose(1, 2))
+        currentInv = (currentInv - currentInv @ xt_.transpose(1, 2) @ innerInv @ xt_ @ currentInv)[0]
+        del indsAll[delInd]
+
+    return indsAll
+
+
+class Bait(ActiveLearningAcquisitions):
+    """BAIT: Bayesian-inspired Active learning by Information from Training.
+
+    Selects a batch that maximally reduces the Fisher information gap between
+    the full data and labeled data, using greedy forward-backward selection
+    with Woodbury identity updates.
+
+    Reference: Ash et al., "Gone Fishing: Neural Active Learning with Fisher
+    Embeddings", NeurIPS 2021.
+    """
+    def __init__(self, al_data=None, al_size=None, lmb=1, fisher_batch_size=32):
+        self.al_data = al_data
+        self.al_size = al_size
+        self.lmb = lmb
+        self.fisher_batch_size = fisher_batch_size
+        self.pool_indices = None
+        self.repr_unlabeled = None
+        self.fisher_all = None
+        self.fisher_labeled = None
+        self.num_labeled = None
+
+    def information_for_acquisition(self, model):
+        self.pool_indices = self.al_data.pool.indices
+        device = next(model.parameters()).device
+        model.eval()
+
+        # Extract features and logits from pool
+        pool_features, pool_logits = [], []
+        with torch.no_grad():
+            for batch in self.al_data.get_pool_loader():
+                data = batch['data'].to(device)
+                emb = model.deterministic_forward_impl(data)
+                logits = model.mc_forward_impl(emb)
+                pool_features.append(emb.cpu())
+                pool_logits.append(logits.cpu())
+        pool_features = torch.cat(pool_features, dim=0)
+        pool_logits = torch.cat(pool_logits, dim=0)
+
+        # Extract features and logits from labeled/train data
+        train_loader = self.al_data.get_train_and_test_and_val_loader(
+            batch_size=self.al_data.batch_size)[0]
+        train_features, train_logits = [], []
+        with torch.no_grad():
+            for batch in train_loader:
+                data = batch['data'].to(device)
+                emb = model.deterministic_forward_impl(data)
+                logits = model.mc_forward_impl(emb)
+                train_features.append(emb.cpu())
+                train_logits.append(logits.cpu())
+        train_features = torch.cat(train_features, dim=0)
+        train_logits = torch.cat(train_logits, dim=0)
+        self.num_labeled = len(train_features)
+
+        # Compute gradient representations
+        repr_unlabeled = _get_exp_grad_representations(
+            pool_logits, pool_features, device='cpu')
+        repr_labeled = _get_exp_grad_representations(
+            train_logits, train_features, device='cpu')
+        repr_all = torch.cat((repr_unlabeled, repr_labeled), dim=0)
+
+        # Build Fisher information matrices (full approximation)
+        fisher_dim = (repr_all.size(-1), repr_all.size(-1))
+
+        self.fisher_all = torch.zeros(fisher_dim)
+        dl = DataLoader(TensorDataset(repr_all), batch_size=self.fisher_batch_size, shuffle=False)
+        for batch_data in dl:
+            repr_batch = batch_data[0]
+            term = torch.matmul(repr_batch.transpose(1, 2), repr_batch)
+            self.fisher_all += torch.mean(term, dim=0)
+
+        self.fisher_labeled = torch.zeros(fisher_dim)
+        dl = DataLoader(TensorDataset(repr_labeled), batch_size=self.fisher_batch_size, shuffle=False)
+        for batch_data in dl:
+            repr_batch = batch_data[0]
+            term = torch.matmul(repr_batch.transpose(1, 2), repr_batch)
+            self.fisher_labeled += torch.mean(term, dim=0)
+
+        self.repr_unlabeled = repr_unlabeled
+        return None
+
+    def return_indices(self):
+        device = 'cuda' if torch.cuda.is_available() else 'cpu'
+        chosen = _bait_select_forward_backward(
+            self.repr_unlabeled, self.al_size,
+            self.fisher_all, self.fisher_labeled,
+            lmb=self.lmb, num_labeled=self.num_labeled,
+            device=device)
         return self.pool_indices[chosen]
 
 

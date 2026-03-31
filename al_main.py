@@ -22,11 +22,11 @@ from acquisitions import (Random, UniformSources,
                           EntropyPerSource, AccuracyPerSource, Entropy,
                           EntropyUniformSources, MI,
                           EntropyPerSourceNLargest, EntropyPerSourceOrdered,
-                          EntropyBatch, Badge, CoreSet)
+                          EntropyBatch, Badge, CoreSet, Bait)
 
-from data_loading import (waterbirds_n_sources, celeba_n_sources,
-                          cmnist_n_sources, camelyon17, camelyon17_ood, cmnist_n_sources_ood,
-                          fmow_ood, cmnist_10_n_sources, camelyon17_2sources)
+from data_loading import (waterbirds_n_sources, waterbirds_n_sources_noise, celeba_n_sources,
+                          cmnist_n_sources, cmnist_n_sources_noise, camelyon17, camelyon17_ood,
+                          cmnist_n_sources_ood, fmow_ood, cmnist_10_n_sources, camelyon17_2sources)
 from torch.utils.data import ConcatDataset, DataLoader
 import arguments
 
@@ -64,6 +64,15 @@ def main(args):
                                                                            "mizu.nishikawa-toomey/waterbirds_larger")
         num_groups = 4
         num_sources = args.n_maj_sources + 1
+    if args.data_mode == 'wb_noise':
+        dataset, training_data_dict, val_data_dict, test_data_dict = waterbirds_n_sources_noise(args.num_minority_points,
+                                                                           args.num_majority_points,
+                                                                           n_maj_sources=args.n_maj_sources,
+                                                                           metadata_path='metadata_largerv2.csv',
+                                                                           root_dir="/network/scratch/m/"
+                                                                           "mizu.nishikawa-toomey/waterbirds_larger")
+        num_groups = 4
+        num_sources = args.n_maj_sources + 1
     if args.data_mode == 'celeba':
         dataset, training_data_dict, val_data_dict, test_data_dict = celeba_n_sources(args.num_minority_points,
                                                                        args.num_majority_points, args.n_maj_sources)
@@ -71,6 +80,15 @@ def main(args):
         num_sources = args.n_maj_sources 
     if args.data_mode == 'cmnist':
         dataset, training_data_dict, val_data_dict, test_data_dict = cmnist_n_sources(args.num_minority_points, args.num_majority_points,
+                                                                       n_maj_sources=args.n_maj_sources,
+                                                                       causal_noise=args.causal_noise,
+                                                                       spurious_noise=args.spurious_noise,
+                                                                       num_digits_per_target=args.num_digits_per_target,
+                                                                       binary_classification=args.binary_classification)
+        num_sources = args.n_maj_sources + 1
+        num_groups = 4
+    if args.data_mode == 'cmnist_noise':
+        dataset, training_data_dict, test_data_dict, val_data_dict = cmnist_n_sources_noise(args.num_minority_points, args.num_majority_points,
                                                                        n_maj_sources=args.n_maj_sources,
                                                                        causal_noise=args.causal_noise,
                                                                        spurious_noise=args.spurious_noise,
@@ -212,7 +230,8 @@ def main(args):
                                                    al_size=args.al_size, mode='softmax'),
         'entropy_per_point_power': EntropyBatch(al_data=al_data, al_size=args.al_size, mode='power'),
         'badge': Badge(al_data=al_data, al_size=args.al_size),
-        'coreset': CoreSet(al_data=al_data, al_size=args.al_size)}
+        'coreset': CoreSet(al_data=al_data, al_size=args.al_size),
+        'bait': Bait(al_data=al_data, al_size=args.al_size)}
         
 
     
