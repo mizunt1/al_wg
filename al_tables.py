@@ -21,6 +21,7 @@ def get_dataframe(name, acquisitions=None):
     """
     dataframes: list of pd.DataFrames
     config_files: list of paths to json configs
+    Returns: tuple of (raw_df, aggregated_df)
     """
 
     all_rows = []
@@ -28,10 +29,12 @@ def get_dataframe(name, acquisitions=None):
     # ------------------------------------------------
     # 1. Load dataframes + configs into a single table
     # ------------------------------------------------    
-    if 'cam' not in name:
+    if 'invest' in name:
         runs = get_runs(name, filters={"config.n_maj_sources":3})
     else:
         runs = get_runs(name, filters={})
+    
+    run_id = 0
     for run_ in runs:
         df = run_.history()
         json_cfg = json.loads(run_.json_config)
@@ -40,7 +43,13 @@ def get_dataframe(name, acquisitions=None):
         if acq is None:
             continue  # skip if no acquisition type
         acq = acq['value']
-        
+        # Split n_largest_soft_rank by m_sources_size
+        if acq == "n_largest_soft_rank":
+            m_src = json_cfg.get("m_sources_size", {})
+            m_val = m_src.get("value", None) if isinstance(m_src, dict) else m_src
+            if m_val is not None:
+                acq = f"n_largest_soft_rank_{int(m_val)}"
+
         # Filter by acquisitions if provided
         if acquisitions is not None and acq not in acquisitions:
             continue
@@ -53,11 +62,15 @@ def get_dataframe(name, acquisitions=None):
             all_rows.append({
                 "acquisition": acq,
                 "num_points": row["num points"],
-                "wga test": row["wga test"]
+                "wga test": row["wga test"],
+                "run_id": run_id
             })
+        
+        run_id += 1
 
     # Convert into one DataFrame
     full_df = pd.DataFrame(all_rows)
+    
     # ------------------------------------------------
     # 2. Group by acquisition type and num_points
     # ------------------------------------------------
@@ -66,18 +79,68 @@ def get_dataframe(name, acquisitions=None):
            .agg(mean_wga=("wga test", "mean"),
                 std_wga=("wga test", "std"))
            .reset_index())
-    return agg
+    
+    return full_df, agg
 
 
-def df_to_latex_table(df, thresholds=[60, 70, 80], acquisitions_map=None, acquisitions_order=None):
+def interpolate_num_points(acq_df, threshold):
     """
-    Convert a dataframe with columns [acquisition, num_points, mean_wga] 
-    into a LaTeX table showing num_points needed to reach each threshold.
+    Interpolate the num_points needed to reach a threshold using linear interpolation.
+    
+    Parameters:
+    -----------
+    acq_df : pd.DataFrame
+        DataFrame with columns 'num_points' and 'mean_wga', sorted by num_points
+    threshold : float
+        The threshold value to reach
+    
+    Returns:
+    --------
+    float or None : Interpolated num_points, or None if threshold not reachable
+    """
+    # Find first row where mean_wga >= threshold
+    matching = acq_df[acq_df['mean_wga'] >= threshold]
+    
+    if matching.empty:
+        return None  # Threshold not reached
+    
+    first_idx = matching.index[0]
+    
+    # If this is the first row, no interpolation needed
+    if first_idx == acq_df.index[0]:
+        return float(acq_df.loc[first_idx, 'num_points'])
+    
+    # Get the row just before
+    prev_idx = acq_df.index[acq_df.index.get_loc(first_idx) - 1]
+    
+    # Linear interpolation between prev_row and current row
+    prev_points = acq_df.loc[prev_idx, 'num_points']
+    prev_wga = acq_df.loc[prev_idx, 'mean_wga']
+    curr_points = acq_df.loc[first_idx, 'num_points']
+    curr_wga = acq_df.loc[first_idx, 'mean_wga']
+    
+    # Interpolate
+    if curr_wga == prev_wga:
+        # Avoid division by zero
+        interpolated_points = curr_points
+    else:
+        t = (threshold - prev_wga) / (curr_wga - prev_wga)
+        interpolated_points = prev_points + t * (curr_points - prev_points)
+    
+    return interpolated_points
+
+
+def df_to_latex_table(df, df_raw, thresholds=[60, 70, 80], acquisitions_map=None, acquisitions_order=None):
+    """
+    Convert a dataframe with columns [acquisition, num_points, mean_wga, std_wga] 
+    into a LaTeX table showing num_points needed to reach each threshold with standard deviations.
     
     Parameters:
     -----------
     df : pd.DataFrame
-        Must contain columns: 'acquisition', 'num_points', 'mean_wga'
+        Aggregated dataframe with columns: 'acquisition', 'num_points', 'mean_wga', 'std_wga'
+    df_raw : pd.DataFrame
+        Raw dataframe with all individual runs (columns: 'acquisition', 'num_points', 'wga test', 'run_id')
     thresholds : list
         List of mean_wga thresholds to report (default: [60, 70, 80])
     acquisitions_map : dict, optional
@@ -125,7 +188,9 @@ def df_to_latex_table(df, thresholds=[60, 70, 80], acquisitions_map=None, acquis
     table_data = []
     for acq in acquisitions:
         acq_df = df[df['acquisition'] == acq].sort_values('num_points')
-        print(f"\n{acq}: {len(acq_df)} rows")
+        acq_raw_df = df_raw[df_raw['acquisition'] == acq]
+        
+        print(f"\n{acq}: {len(acq_df)} aggregated rows")
         print(f"  num_points range: {acq_df['num_points'].min()} - {acq_df['num_points'].max()}")
         print(f"  mean_wga range: {acq_df['mean_wga'].min():.2f} - {acq_df['mean_wga'].max():.2f}")
         
@@ -137,12 +202,22 @@ def df_to_latex_table(df, thresholds=[60, 70, 80], acquisitions_map=None, acquis
         for threshold in thresholds:
             # Convert threshold to percentage (multiply by 100)
             threshold_pct = int(threshold * 100)
-            # Find first row where mean_wga >= threshold
+            
+            # Find first row where mean_wga >= threshold using interpolation
             matching = acq_df[acq_df['mean_wga'] >= threshold]
             if not matching.empty:
-                min_points = int(matching.iloc[0]['num_points'])
-                row[f'{threshold_pct}%'] = min_points
-                print(f"    Threshold {threshold_pct}%: {min_points} points")
+                # Use interpolation to get more precise num_points
+                interpolated_points = interpolate_num_points(acq_df, threshold)
+                
+                # Calculate standard deviation across runs using linear interpolation
+                std_points = calculate_std_num_points_for_threshold(acq_raw_df, threshold, acq_df)
+                
+                if std_points is not None:
+                    row[f'{threshold_pct}%'] = f"{interpolated_points:.0f} ± {std_points:.0f}"
+                    print(f"    Threshold {threshold_pct}%: {interpolated_points:.0f} ± {std_points:.0f} points")
+                else:
+                    row[f'{threshold_pct}%'] = f"{interpolated_points:.0f}"
+                    print(f"    Threshold {threshold_pct}%: {interpolated_points:.0f} points")
             else:
                 row[f'{threshold_pct}%'] = '—'  # em dash for not reached
                 print(f"    Threshold {threshold_pct}%: not reached")
@@ -151,55 +226,129 @@ def df_to_latex_table(df, thresholds=[60, 70, 80], acquisitions_map=None, acquis
     
     # Build LaTeX table
     latex_lines = []
-    latex_lines.append(r'\begin{table}[h]')
-    latex_lines.append(r'\centering')
     
-    # Create column specification
-    ncols = len(thresholds) + 1  # acquisition name + thresholds
-    col_spec = '|l' + '|c' * len(thresholds) + '|'
+    # Create column specification: l for acquisition, c for each threshold
+    col_spec = 'l' + 'c' * len(thresholds)
     latex_lines.append(r'\begin{tabular}{' + col_spec + '}')
-    latex_lines.append(r'\hline')
+    latex_lines.append(r'\toprule')
     
-    # Header row
+    # Multicolumn header for WGA thresholds
+    latex_lines.append(r'&\multicolumn{' + str(len(thresholds)) + r'}{c}{Worst Group Accuracy} \\')
+    
+    # Column headers (Acquisition + thresholds)
     header = 'Acquisition'
     for threshold in thresholds:
         threshold_pct = int(threshold * 100)
         header += f' & {threshold_pct}\\%'
-    header += r' \\ \hline'
+    header += r' \\'
     latex_lines.append(header)
+    latex_lines.append(r'\midrule')
     
     # Data rows
     for row in table_data:
         line = row['Acquisition']
         for threshold in thresholds:
             threshold_pct = int(threshold * 100)
-            line += f" & {row[f'{threshold_pct}%']}"
+            value = row[f'{threshold_pct}%']
+            line += f" & {value}"
         line += r' \\'
         latex_lines.append(line)
     
-    latex_lines.append(r'\hline')
+    latex_lines.append(r'\bottomrule')
     latex_lines.append(r'\end{tabular}')
-    latex_lines.append(r'\caption{Number of points needed to reach each WGA threshold}')
-    latex_lines.append(r'\label{tab:wga_thresholds}')
-    latex_lines.append(r'\end{table}')
     
     return '\n'.join(latex_lines)
 
 
-acquisitions = ['entropy_per_source_soft_rank', 'n_largest_soft_rank', 'uniform_sources', 'entropy', 'random', 'random_gdro']
+def calculate_std_num_points_for_threshold(acq_raw_df, threshold, acq_agg_df):
+    """
+    Calculate standard deviation of num_points needed to reach threshold using linear interpolation.
+    
+    For each run, we interpolate between discrete batch points to find the exact num_points
+    needed to reach the threshold, then compute std across runs.
+    
+    Parameters:
+    -----------
+    acq_raw_df : pd.DataFrame
+        Raw dataframe for a single acquisition with all runs (columns: acquisition, num_points, wga test, run_id)
+    threshold : float
+        The threshold value to reach
+    acq_agg_df : pd.DataFrame
+        Aggregated dataframe sorted by num_points (for reference)
+    
+    Returns:
+    --------
+    float or None : Standard deviation of interpolated num_points across runs
+    """
+    
+    interpolated_points_list = []
+    
+    # For each run, find the interpolated num_points to reach the threshold
+    for run_id, run_group in acq_raw_df.groupby('run_id'):
+        # Sort by num_points for this run
+        run_sorted = run_group.sort_values('num_points').reset_index(drop=True)
+        
+        # Check if threshold is reached
+        if run_sorted['wga test'].max() < threshold:
+            # Threshold not reached in this run, skip
+            continue
+        
+        # Find first point where wga test >= threshold
+        matching = run_sorted[run_sorted['wga test'] >= threshold]
+        if matching.empty:
+            continue
+        
+        first_idx = matching.index[0]
+        
+        if first_idx == 0:
+            # Threshold reached at first point
+            interpolated = float(run_sorted.loc[0, 'num_points'])
+        else:
+            # Interpolate between previous point and current point
+            prev_points = run_sorted.loc[first_idx - 1, 'num_points']
+            prev_wga = run_sorted.loc[first_idx - 1, 'wga test']
+            curr_points = run_sorted.loc[first_idx, 'num_points']
+            curr_wga = run_sorted.loc[first_idx, 'wga test']
+            
+            # Linear interpolation
+            if curr_wga == prev_wga:
+                interpolated = curr_points
+            else:
+                t = (threshold - prev_wga) / (curr_wga - prev_wga)
+                interpolated = prev_points + t * (curr_points - prev_points)
+        
+        interpolated_points_list.append(interpolated)
+    
+    if len(interpolated_points_list) < 2:
+        return None
+    
+    return float(pd.Series(interpolated_points_list).std())
+
+
+acquisitions = ['entropy_per_source_soft_rank', 'n_largest_soft_rank_1', 'uniform_sources', 'entropy', 'random', 'random_gdro', 'coreset','badge', 'bait']
 acquisitions_map = {
-    "n_largest_soft_rank": " \textsc{EntPerSourceProb-SoftRank}",
-    "entropy_per_source_soft_rank": " \textsc{EntPerSourceTopM-SoftRank}",
-    "uniform_sources": " uniform sources", 
-     "random_gdro": " random g-DRO", 
+    "n_largest_soft_rank_1": "Top1-SoftRank",
+    "entropy_per_source_soft_rank": " SoftM-SoftRank",
+    "uniform_sources": " uniform sources",
+     "random_gdro": " random g-DRO",
+    'coreset': "Core-set",
+    'badge': "BADGE",
+    "bait": "BAIT",
 }
 
-def pull_res_print_table(wb_name, thresholds=[0.40, 0.60, 0.70, 0.80], acquisitions=acquisitions, acquisitions_map=acquisitions_map):
-    df = get_dataframe(wb_name, acquisitions=acquisitions)
-    latex_table = df_to_latex_table(df, thresholds=thresholds, acquisitions_map=acquisitions_map, acquisitions_order=acquisitions)
-    print(latex_table)
+def pull_res_print_table(wb_name, thresholds=[0.60, 0.70, 0.80], acquisitions=acquisitions, acquisitions_map=acquisitions_map, dir_name=''):
+    df_raw, df_agg = get_dataframe(wb_name, acquisitions=acquisitions)
+    latex_table = df_to_latex_table(df_agg, df_raw, thresholds=thresholds, acquisitions_map=acquisitions_map, acquisitions_order=acquisitions)
+    if not os.path.exists(dir_name):
+        os.makedirs(dir_name)
 
+    out_path = os.path.join(dir_name, f"{wb_name}.tex")
+    with open(out_path, 'w') as f:
+        f.write(latex_table)
+    print(f"Saved table to {out_path}")
+dir_name = 'tables'
 #cmnist
-#pull_res_print_table('cmnist_dino_jan2', thresholds=[0.4, 0.6, 0.7, 0.8], acquisitions=acquisitions, acquisitions_map=acquisitions_map)
+pull_res_print_table('cmnist_dino_jan2', thresholds=[0.6, 0.7, 0.8], acquisitions=acquisitions, acquisitions_map=acquisitions_map, dir_name=dir_name)
 #wb
-pull_res_print_table('wb_results_jan', thresholds=[0.4, 0.6, 0.7, 0.8], acquisitions=acquisitions, acquisitions_map=acquisitions_map)
+#pull_res_print_table('wb_results_jan', thresholds=[0.5, 0.6, 0.7, 0.8], acquisitions=acquisitions, acquisitions_map=acquisitions_map, dir_name=dir_name)
+#pull_res_print_table('cam_results_jan', thresholds=[0.7, 0.8, 0.9], acquisitions=acquisitions, acquisitions_map=acquisitions_map,dir_name=dir_name)
