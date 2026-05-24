@@ -97,7 +97,7 @@ def plot_wga_by_acquisition(name, acquisitions=None, dir_name='', fig_name_prefi
         "random": "red",
         "uniform_sources": "orange",
         "random_gdro": "black",
-        "entropy": "hotpink",
+        "entropy": "brown",
         "entropy_per_source_soft_rank": "blue",
         "n_largest_soft_rank_1": "green",
         "n_largest_soft_rank_2": "limegreen",
@@ -108,8 +108,8 @@ def plot_wga_by_acquisition(name, acquisitions=None, dir_name='', fig_name_prefi
     acq_name_map = {
         "n_largest_soft_rank_1": "Top1-SoftRank",
         "n_largest_soft_rank_2": "Top2-SoftRank",
+        "n_largest_soft_rank_3": "Top3-SoftRank",
         "entropy_per_source_soft_rank": "SoftMax-SoftRank",
-        "uniform_sources": "Uniform Sources",
         "random_gdro": "Random g-DRO",
         "entropy_per_point_soft_rank": "SoftRank",
         "entropy": "Entropy top k",
@@ -117,15 +117,13 @@ def plot_wga_by_acquisition(name, acquisitions=None, dir_name='', fig_name_prefi
         "entropy_per_point_power": "Power",
         "entropy_per_point_soft_max": "SoftMax",
         "entropy_per_group_soft_rank": "SoftRank",
-        "n_largest_soft_rank_1": "Top1-SoftRank",
-        "n_largest_soft_rank_2": "Top2-SoftRank",
         "entropy_per_source_soft_rank": "SoftMax-SoftRank",
-        "uniform_sources": " Uniform Sources",
+        "uniform_sources": "Uniform Sources",
         "random_gdro": "Random g-DRO",
         "entropy_per_source_soft_max": "SoftMax-SoftMax",
         "entropy_source_power": "SoftMax-Power",
-        "n_largest_power": "TopN-Power",
-        "n_largest_soft_max": "TopN-SoftMax",
+        "n_largest_power": "Top1-Power",
+        "n_largest_soft_max": "Top1-SoftMax",
         "random": "Random",
         "badge": "BADGE",
         "coreset": "Core-set",
@@ -285,7 +283,7 @@ def plot_test_acc_range_by_num_points(name, dir_name='',
         "random": "red",
         "uniform_sources": "orange",
         "random_gdro": "black",
-        "entropy": "hotpink",
+        "entropy": "brown",
         "entropy_per_source_soft_rank": "blue",
         "n_largest_soft_rank_1": "green",
         "n_largest_soft_rank_2": "limegreen",
@@ -298,6 +296,7 @@ def plot_test_acc_range_by_num_points(name, dir_name='',
     acq_name_map = {
         "n_largest_soft_rank_1": "Top1-SoftRank",
         "n_largest_soft_rank_2": "Top2-SoftRank",
+        "n_largest_soft_rank_3": "Top3-SoftRank",
         "entropy_per_source_soft_rank": "SoftMax-SoftRank",
         "uniform_sources": "Uniform Sources",
         "random_gdro": "Random g-DRO",
@@ -310,12 +309,11 @@ def plot_test_acc_range_by_num_points(name, dir_name='',
         "n_largest_soft_rank_1": "Top1-SoftRank",
         "n_largest_soft_rank_2": "Top2-SoftRank",
         "entropy_per_source_soft_rank": "SoftMax-SoftRank",
-        "uniform_sources": " Uniform Sources",
         "random_gdro": "Random g-DRO",
         "entropy_per_source_soft_max": "SoftMax-SoftMax",
         "entropy_source_power": "SoftMax-Power",
-        "n_largest_power": "TopN-Power",
-        "n_largest_soft_max": "TopN-SoftMax",
+        "n_largest_power": "Top1-Power",
+        "n_largest_soft_max": "Top1-SoftMax",
         "random": "Random",
         "badge": "BADGE",
         "coreset": "Core-set",
@@ -389,14 +387,15 @@ acquisitions_per_point = ['entropy_per_point_soft_rank', 'entropy_per_point_powe
 # Kirsch et al and other per point scoring methods, appendix
 acquisitions_per_source = ['entropy_per_source_soft_rank', 'n_largest_soft_rank_1', 'entropy_per_source_soft_max', 'n_largest_soft_max', 'entropy_source_power', 'n_largest_power', 'uniform_sources']
 # changes the different source cognisant acquisition methods, appendix
-acquisitions_n1_n2 = ['n_largest_soft_rank_1', 'n_largest_soft_rank_2', 'uniform_sources', 'entropy', 'random']
+acquisitions_n1_n2_n3 = ['n_largest_soft_rank_1','n_largest_soft_rank_2', 'n_largest_soft_rank_3', 'uniform_sources', 'entropy', 'random']
 
 dir_names = 'new_figs'
 acquisitions = acquisitions_per_source
-acquisitions_list = [acquisitions_per_point, acquisitions_per_source, acquisitions_n1_n2]
-#acquisitions_list = [acquisitions_main]
-names = ['per_point', 'per_source', 'n1_n2']
-#names = ['per_point', 'per_source', 'main']
+acquisitions_list = [acquisitions_n1_n2_n3]
+#acquisitions_list = [acquisitions_per_point, acquisitions_per_source, acquisitions_n1_n2]
+acquisitions_list = [acquisitions_main]
+#names = ['per_point', 'per_source', 'n1_n2']
+names = ['main']
 #plot_test_acc_range_by_num_points('cam_results_jan', acquisitions=acqs)
 for acqs, name_prefix in zip(acquisitions_list, names):
     plot_wga_by_acquisition('wb_results_jan', acquisitions=acqs,

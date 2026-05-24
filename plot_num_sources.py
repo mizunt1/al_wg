@@ -41,7 +41,7 @@ def plot_sources_by_acquisition(name, acquisitions=None, dir_name=''):
     # 1. Load dataframes + configs into a single table
     # ------------------------------------------------    
 
-    runs = get_runs(name, filters={})
+    runs = get_runs(name, filters={"config.n_maj_sources": 4, "config.num_majority_points": 40000})
     for run_ in runs:
         df = run_.history()
         json_cfg = json.loads(run_.json_config)
@@ -136,7 +136,7 @@ def plot_sources_by_acquisition(name, acquisitions=None, dir_name=''):
         "n_largest_soft_rank_1": "Top1-SoftRank",
         "n_largest_soft_rank_2": "Top2-SoftRank",
         "entropy_per_source_soft_rank": "SoftMax-SoftRank",
-        "uniform_sources": " Uniform Sources",
+        "uniform_sources": "Uniform Sources",
         "random_gdro": "Random g-DRO",
         "entropy_per_source_soft_max": "SoftMax-SoftMax",
         "entropy_source_power": "SoftMax-Power",
@@ -199,14 +199,14 @@ def plot_sources_by_acquisition(name, acquisitions=None, dir_name=''):
     out_path = f"{dir_name}/sources_by_acquisition_{name}.png"
     fig.canvas.draw()
     fig.savefig(out_path, dpi=300, bbox_inches="tight", facecolor="white")
-    #plt.show()
+    plt.show()
     #plt.close(fig)
 dir_name='new_figs/sources'
 acquisitions = ['entropy_per_source_soft_rank', 'n_largest_soft_rank_1', 'entropy', 'random', 'uniform_sources', 'random_gdro', 'coreset', 'badge', 'bait']
 
 
 # Example usage:
-#plot_sources_by_acquisition('cmnist_dino_jan2', acquisitions=acquisitions, dir_name=dir_name)
-plot_sources_by_acquisition('wb_results_jan', acquisitions=acquisitions,dir_name=dir_name)
-plot_sources_by_acquisition('celeba_results_jan2', acquisitions=acquisitions, dir_name=dir_name)
+plot_sources_by_acquisition('celeba_apr', acquisitions=acquisitions, dir_name=dir_name)
+#plot_sources_by_acquisition('wb_results_jan', acquisitions=acquisitions,dir_name=dir_name)
+#plot_sources_by_acquisition('celeba_results_jan2', acquisitions=acquisitions, dir_name=dir_name)
 

@@ -325,16 +325,33 @@ def calculate_std_num_points_for_threshold(acq_raw_df, threshold, acq_agg_df):
     return float(pd.Series(interpolated_points_list).std())
 
 
-acquisitions = ['entropy_per_source_soft_rank', 'n_largest_soft_rank_1', 'uniform_sources', 'entropy', 'random', 'random_gdro', 'coreset','badge', 'bait']
+acquisitions = ['entropy_per_source_soft_rank', 'n_largest_soft_rank_1', 'uniform_sources', 'entropy', 'bait', 'coreset','badge', 'random', 'random_gdro']
 acquisitions_map = {
-    "n_largest_soft_rank_1": "Top1-SoftRank",
-    "entropy_per_source_soft_rank": " SoftM-SoftRank",
-    "uniform_sources": " uniform sources",
-     "random_gdro": " random g-DRO",
-    'coreset': "Core-set",
-    'badge': "BADGE",
-    "bait": "BAIT",
-}
+        "n_largest_soft_rank_1": "Top1-SoftRank",
+        "n_largest_soft_rank_2": "Top2-SoftRank",
+        "entropy_per_source_soft_rank": "SoftMax-SoftRank",
+        "uniform_sources": "Uniform Sources",
+        "random_gdro": "Random g-DRO",
+        "entropy_per_point_soft_rank": "SoftRank",
+        "entropy": "Entropy top k",
+        "mi": "Mutual Information",
+        "entropy_per_point_power": "Power",
+        "entropy_per_point_soft_max": "SoftMax",
+        "entropy_per_group_soft_rank": "SoftRank",
+        "n_largest_soft_rank_1": "Top1-SoftRank",
+        "n_largest_soft_rank_2": "Top2-SoftRank",
+        "entropy_per_source_soft_rank": "SoftMax-SoftRank",
+        "uniform_sources": " Uniform Sources",
+        "random_gdro": "Random g-DRO",
+        "entropy_per_source_soft_max": "SoftMax-SoftMax",
+        "entropy_source_power": "SoftMax-Power",
+        "n_largest_power": "TopN-Power",
+        "n_largest_soft_max": "TopN-SoftMax",
+        "random": "Random",
+        "badge": "BADGE",
+        "coreset": "Core-set",
+        "bait": "BAIT"
+    }
 
 def pull_res_print_table(wb_name, thresholds=[0.60, 0.70, 0.80], acquisitions=acquisitions, acquisitions_map=acquisitions_map, dir_name=''):
     df_raw, df_agg = get_dataframe(wb_name, acquisitions=acquisitions)
@@ -348,7 +365,7 @@ def pull_res_print_table(wb_name, thresholds=[0.60, 0.70, 0.80], acquisitions=ac
     print(f"Saved table to {out_path}")
 dir_name = 'tables'
 #cmnist
-pull_res_print_table('cmnist_dino_jan2', thresholds=[0.6, 0.7, 0.8], acquisitions=acquisitions, acquisitions_map=acquisitions_map, dir_name=dir_name)
+#pull_res_print_table('cmnist_dino_jan2', thresholds=[0.6, 0.7, 0.8], acquisitions=acquisitions, acquisitions_map=acquisitions_map, dir_name=dir_name)
 #wb
-#pull_res_print_table('wb_results_jan', thresholds=[0.5, 0.6, 0.7, 0.8], acquisitions=acquisitions, acquisitions_map=acquisitions_map, dir_name=dir_name)
-#pull_res_print_table('cam_results_jan', thresholds=[0.7, 0.8, 0.9], acquisitions=acquisitions, acquisitions_map=acquisitions_map,dir_name=dir_name)
+pull_res_print_table('wb_results_jan', thresholds=[0.6, 0.7, 0.8], acquisitions=acquisitions, acquisitions_map=acquisitions_map, dir_name=dir_name)
+pull_res_print_table('cam_results_jan', thresholds=[0.7, 0.8, 0.9], acquisitions=acquisitions, acquisitions_map=acquisitions_map,dir_name=dir_name)
