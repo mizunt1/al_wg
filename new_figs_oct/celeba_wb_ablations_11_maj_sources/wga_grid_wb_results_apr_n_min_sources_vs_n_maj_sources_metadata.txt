@@ -1,0 +1,4 @@
+created_at: 2026-10-06T21:40:28
+wandb_project: wb_results_apr
+script_name: plot_grid_wga.py
+plot_path: new_figs_oct/celeba_wb_ablations_11_maj_sources/wga_grid_wb_results_apr_n_min_sources_vs_n_maj_sources.png
