@@ -6,6 +6,60 @@ import torch.nn as nn
 import matplotlib.pyplot as plt
 import collections
 from torch.nn import functional as F
+import wandb
+import pickle
+import hashlib
+import json
+
+
+# Shared W&B runs cache helper
+CACHE_DIR = os.path.join(os.path.dirname(__file__), ".cache", "wandb_runs")
+CACHE_VERSION = "v1"
+
+
+def _cache_path(name, filters):
+    payload = json.dumps({"name": name, "filters": filters, "version": CACHE_VERSION}, sort_keys=True)
+    cache_key = hashlib.md5(payload.encode("utf-8")).hexdigest()
+    return os.path.join(CACHE_DIR, f"{cache_key}.pkl")
+
+
+def get_cached_runs(name, filters=None, force_refresh=False, timeout=100):
+    """Fetch runs from W&B with a disk cache. Returns list of dicts {history, json_config}.
+
+    filters may be None or dict.
+    """
+    if filters is None:
+        filters = {}
+    cache_path = _cache_path(name, filters)
+    if not force_refresh and os.path.exists(cache_path):
+        try:
+            with open(cache_path, "rb") as f:
+                return pickle.load(f)
+        except Exception:
+            pass
+
+    if force_refresh and os.path.exists(cache_path):
+        try:
+            os.remove(cache_path)
+        except Exception:
+            pass
+
+    api = wandb.Api(timeout=timeout)
+    runs = []
+    for run_ in api.runs(name, filters=filters):
+        runs.append({
+            "history": run_.history(),
+            "json_config": run_.json_config,
+        })
+
+    os.makedirs(CACHE_DIR, exist_ok=True)
+    try:
+        with open(cache_path, "wb") as f:
+            pickle.dump(runs, f, protocol=pickle.HIGHEST_PROTOCOL)
+    except Exception:
+        pass
+
+    return runs
 
 def cross_entropy_per_source(model, data_test):
     sources = np.unique(data_test['u_hat'])

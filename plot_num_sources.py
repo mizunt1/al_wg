@@ -23,10 +23,11 @@ def lighten_color(color, amount=0.5):
     return c
 
 
-def get_runs(name, filters):
-    api = wandb.Api(timeout=29)
-    #return api.runs('mizunt/uq_test_celeba_minprops')
-    return api.runs(name, filters=filters)
+from tools import get_cached_runs
+
+
+def get_runs(name, filters, force_refresh=False):
+    return get_cached_runs(name, filters, force_refresh=force_refresh, timeout=29)
 
 
 def plot_sources_by_acquisition(name, acquisitions=None, dir_name=''):
@@ -41,10 +42,19 @@ def plot_sources_by_acquisition(name, acquisitions=None, dir_name=''):
     # 1. Load dataframes + configs into a single table
     # ------------------------------------------------    
 
-    runs = get_runs(name, filters={"config.n_maj_sources": 4, "config.num_majority_points": 40000})
+    #runs = get_runs(name, filters={"config.n_maj_sources": 4, "config.num_majority_points": 40000})
+    #runs = get_runs(name, filters={"config.n_maj_sources": 4})
+    if 'cam' not in name:
+        runs = get_runs(name, filters={"config.n_maj_sources": 4})
+    else:
+        runs = get_runs(name, filters={})
     for run_ in runs:
-        df = run_.history()
-        json_cfg = json.loads(run_.json_config)
+        if isinstance(run_, dict):
+            df = run_["history"]
+            json_cfg = json.loads(run_["json_config"])
+        else:
+            df = run_.history()
+            json_cfg = json.loads(run_.json_config)
         
         acq = json_cfg.get("acquisition", None)
         if acq is None:

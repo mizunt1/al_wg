@@ -1,4 +1,4 @@
-created_at: 2026-10-06T15:51:02
+created_at: 2026-10-28T10:31:16
 wandb_project: cmnist_easy
 script_name: download_al_runs_cmnist_inv.py
 plot_paths:

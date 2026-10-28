@@ -1,4 +1,4 @@
-created_at: 2026-10-06T21:39:52
+created_at: 2026-10-28T10:32:18
 wandb_project: cmnist_noise_same_invest
 script_name: plot_grid_wga.py
 plot_path: new_figs_oct/noise_invest_smaller/wga_grid_cmnist_noise_same_invest_n_sources_vs_source_noise.png

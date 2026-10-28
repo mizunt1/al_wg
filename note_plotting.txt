@@ -1,0 +1,5 @@
+three main plotting scripts:
+
+plot_grid_wga.py
+download_al_runs_cmnist_inv.py
+download_al_runs_wb.py

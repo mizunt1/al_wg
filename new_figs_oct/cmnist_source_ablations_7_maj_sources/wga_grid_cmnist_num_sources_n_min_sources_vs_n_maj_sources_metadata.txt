@@ -1,0 +1,4 @@
+created_at: 2026-10-28T10:32:37
+wandb_project: cmnist_num_sources
+script_name: plot_grid_wga.py
+plot_path: new_figs_oct/cmnist_source_ablations_7_maj_sources/wga_grid_cmnist_num_sources_n_min_sources_vs_n_maj_sources.png

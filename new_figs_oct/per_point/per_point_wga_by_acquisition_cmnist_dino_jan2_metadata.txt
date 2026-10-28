@@ -1,0 +1,5 @@
+created_at: 2026-10-28T10:48:03
+wandb_project: cmnist_dino_jan2
+script_name: download_al_runs_wb.py
+plot_paths:
+  - new_figs_oct/per_point/per_point_wga_by_acquisition_cmnist_dino_jan2.png

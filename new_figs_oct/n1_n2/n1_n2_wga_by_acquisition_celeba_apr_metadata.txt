@@ -1,0 +1,5 @@
+created_at: 2026-10-28T10:48:10
+wandb_project: celeba_apr
+script_name: download_al_runs_wb.py
+plot_paths:
+  - new_figs_oct/n1_n2/n1_n2_wga_by_acquisition_celeba_apr.png

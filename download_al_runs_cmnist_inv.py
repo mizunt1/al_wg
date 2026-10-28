@@ -8,14 +8,53 @@ import itertools
 import matplotlib.pyplot as plt
 import matplotlib as mpl
 import numpy as np
+from datetime import datetime
 
 
-def get_runs(name, filters):
-    api = wandb.Api(timeout=19)
-    return api.runs(name, filters=filters)
+from tools import get_cached_runs
 
 
-def plot_wga_by_acquisition(name, acquisitions=None, group_key='num_digits_per_target', group_values=None):
+def get_runs(name, filters, force_refresh=False):
+    return get_cached_runs(name, filters, force_refresh=force_refresh, timeout=19)
+
+
+def _extract_run_data(run_):
+    if isinstance(run_, dict):
+        return run_["history"], json.loads(run_["json_config"])
+    return run_.history(), json.loads(run_.json_config)
+
+
+def _write_plot_metadata(plot_paths, wandb_project, metadata_path=None):
+    """Write a small text file describing the generated plot(s)."""
+    if isinstance(plot_paths, str):
+        plot_paths = [plot_paths]
+
+    if metadata_path is None:
+        first_plot = plot_paths[0] if plot_paths else "plot"
+        base, _ = os.path.splitext(first_plot)
+        metadata_path = f"{base}_metadata.txt"
+
+    metadata_dir = os.path.dirname(metadata_path)
+    if metadata_dir:
+        os.makedirs(metadata_dir, exist_ok=True)
+
+    script_name = os.path.basename(__file__)
+    created_at = datetime.now().isoformat(timespec="seconds")
+    lines = [
+        f"created_at: {created_at}",
+        f"wandb_project: {wandb_project}",
+        f"script_name: {script_name}",
+        "plot_paths:",
+    ]
+    lines.extend(f"  - {path}" for path in plot_paths)
+
+    with open(metadata_path, "w", encoding="utf-8") as f:
+        f.write("\n".join(lines) + "\n")
+
+    return metadata_path
+
+
+def plot_wga_by_acquisition(name, acquisitions=None, group_key='num_digits_per_target', group_values=None, save_path=None, metadata_path=None):
     """
     Plot WGA grouped by acquisition and a chosen group_key.
     - `acquisitions`: optional list of acquisition names to plot (default = all).
@@ -36,8 +75,7 @@ def plot_wga_by_acquisition(name, acquisitions=None, group_key='num_digits_per_t
     else:
         runs = get_runs(name, filters={})
     for run_ in runs:
-        df = run_.history()
-        json_cfg = json.loads(run_.json_config)
+        df, json_cfg = _extract_run_data(run_)
 
         acq_entry = json_cfg.get("acquisition", None)
         acq = acq_entry.get("value") if isinstance(acq_entry, dict) else acq_entry
@@ -112,19 +150,31 @@ def plot_wga_by_acquisition(name, acquisitions=None, group_key='num_digits_per_t
     }
     # map acquisition names for legend display
     acq_name_map = {
-        "m_largest_sources_soft_rank": "Top1-SoftRank",
-        "entropy_per_source_soft_rank": "SoftMax-SoftRank",
+        "m_largest_sources_soft_rank": "Top1-SoftRank (ours)",
+        "entropy_per_source_soft_rank": "SoftMax-SoftRank (ours)",
         "uniform_sources": "uniform sources",
         "random_gdro": "random g-DRO",
     }
     # map group_key names for legend display
     group_key_map = {
-        "n_maj_sources": "|S_1|",
+        "n_maj_sources": "max s per e",
         "num_digits_per_target": "digits per target",
     }
     # assign line styles for each group_key value
     line_styles = ['-', '--', '-.', ':']
     group_line_styles = {gv: line_styles[i % len(line_styles)] for i, gv in enumerate(group_values_to_plot)}
+
+    # markers: circle for "(ours)" methods, fixed shapes for baselines
+    reserved_markers = {
+        "random": "s",
+        "uniform_sources": "^",
+        "random_gdro": "D",
+        "entropy": "p",
+        "mi": "h",
+        "badge": "*",
+        "coreset": "v",
+        "bait": "P",
+    }
 
     color_map_for_group = {}
     for group_val in group_values_to_plot:
@@ -173,12 +223,16 @@ def plot_wga_by_acquisition(name, acquisitions=None, group_key='num_digits_per_t
             display_acq_name = acq_name_map.get(acq, acq)
             display_group_key = group_key_map.get(group_key, group_key)
             label = f"{display_acq_name} ({display_group_key}={group_val})"
-            ax.plot(x, y, marker="o", label=label, color=color, linestyle=line_style)
+            if "(ours)" in display_acq_name:
+                marker = "o"
+            else:
+                marker = reserved_markers.get(acq, "X")
+            ax.plot(x, y, marker=marker, label=label, color=color, linestyle=line_style)
             ax.fill_between(x, y - std, y + std, alpha=0.2, color=color)
 
     ax.set_xlabel("Num Points", fontsize=16)
     ax.set_ylabel("WGA test", fontsize=16)
-    ax.set_title(f"WGA test vs Num Points (Mean ± Std)", fontsize=18)
+    #ax.set_title(f"WGA test vs Num Points (Mean ± Std)", fontsize=18)
     handles, labels = ax.get_legend_handles_labels()
     by_label = dict(zip(labels, handles))
     ax.legend(by_label.values(), by_label.keys(), loc='lower right', fontsize=14, title_fontsize=15)
@@ -186,14 +240,18 @@ def plot_wga_by_acquisition(name, acquisitions=None, group_key='num_digits_per_t
     ax.grid(True)
     fig.tight_layout()
 
-    out_path = f"wga_by_acquisition_{name}_grouped_by_{group_key}.png"
+    out_path = save_path or f"wga_by_acquisition_{name}_grouped_by_{group_key}.png"
     fig.canvas.draw()
+    out_dir = os.path.dirname(out_path)
+    if out_dir:
+        os.makedirs(out_dir, exist_ok=True)
     fig.savefig(out_path, dpi=300, bbox_inches="tight", facecolor="white")
+    _write_plot_metadata(out_path, name, metadata_path=metadata_path)
     plt.show()
     plt.close(fig)
 
 
-def plot_wga_by_group(name, group_key='num_digits_per_target', group_values=None):
+def plot_wga_by_group(name, group_key='num_digits_per_target', group_values=None, metadata_path=None):
     """
     Plot WGA grouped by a single group_key variable (not by acquisition).
     - `group_key`: the variable to group by (default = 'num_digits_per_target').
@@ -215,8 +273,7 @@ def plot_wga_by_group(name, group_key='num_digits_per_target', group_values=None
         runs = get_runs(name, filters={})
     
     for run_ in runs:
-        df = run_.history()
-        json_cfg = json.loads(run_.json_config)
+        df, json_cfg = _extract_run_data(run_)
 
         acq_entry = json_cfg.get("acquisition", None)
         acq = acq_entry.get("value") if isinstance(acq_entry, dict) else acq_entry
@@ -274,7 +331,7 @@ def plot_wga_by_group(name, group_key='num_digits_per_target', group_values=None
 
     # map group_key names for legend display
     group_key_map = {
-        "n_maj_sources": "|S_1|",
+        "n_maj_sources": "max s per e",
         "num_digits_per_target": "digits per target",
         "min_prop": "min prop",
     }
@@ -310,7 +367,7 @@ def plot_wga_by_group(name, group_key='num_digits_per_target', group_values=None
 
     ax.set_xlabel("Num Points", fontsize=16)
     ax.set_ylabel("WGA test", fontsize=16)
-    ax.set_title(f"WGA test vs Num Points (Mean ± Std)", fontsize=18)
+    #ax.set_title(f"WGA test vs Num Points (Mean ± Std)", fontsize=18)
     ax.legend(loc='lower right', fontsize=14, title_fontsize=15)
     ax.tick_params(axis='both', which='major', labelsize=13)
     ax.grid(True)
@@ -319,15 +376,19 @@ def plot_wga_by_group(name, group_key='num_digits_per_target', group_values=None
     out_path = f"wga_by_{group_key}_{name}.png"
     fig.canvas.draw()
     fig.savefig(out_path, dpi=300, bbox_inches="tight", facecolor="white")
+    _write_plot_metadata(out_path, name, metadata_path=metadata_path)
     plt.show()
     plt.close(fig)
 
 
-plot_wga_by_acquisition('cmnist_num_sources', group_key='n_maj_sources', group_values=[2, 6])
-#plot_wga_by_acquisition('cmnist_easy', group_key='num_digits_per_target', group_values=[1, 5])
+plot_wga_by_acquisition('cmnist_num_sources', group_key='n_maj_sources', group_values=[2, 6], save_path='new_figs_oct/ablations_cmnist/wga_by_acquisition_cmnist_num_sources.png')
+plot_wga_by_acquisition('cmnist_easy', group_key='num_digits_per_target', group_values=[1, 5], save_path='new_figs_oct/ablations_cmnist/wga_by_acquisition_cmnist_easy.png')
 #plot_wga_by_acquisition('cmnist_spurious_inv', group_key='spurious_noise', group_values=[0.005, 0.1, 0.5],
                         #acquisitions=['entropy_per_group_soft_max', 'uniform_groups'])
 #plot_wga_by_acquisition('celeba_res_nov')
 #plot_wga_by_acquisition('celeba_invest', group_key='min_prop', group_values=[0.2, 0.001])
 #plot_wga_by_group('celeba_invest', group_key='min_prop', group_values=[0.2, 0.001])
 #plot_wga_by_group('celeba_invest', group_key='min_prop', group_values=[0.2, 0.001])
+
+
+
