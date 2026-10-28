@@ -5,9 +5,13 @@ import random
 from tools import calc_ent_per_source_batched, test_batched_per_source, calc_ent_per_point_batched
 import numpy as np
 from scipy.special import softmax
+from scipy import stats
 from random import randint
 from stochastic_acquisition import get_stochastic_samples
 import torch
+from torch.nn import functional as F
+from sklearn.metrics import pairwise_distances
+from torch.utils.data import TensorDataset, DataLoader
 
 class ActiveLearningAcquisitions(ABC):
     @abstractmethod
@@ -115,6 +119,27 @@ class EntropyPerSource(ActiveLearningAcquisitions):
 
             return final_indices
 
+class EntropyBatch(ActiveLearningAcquisitions):
+    def __init__(self, al_data=None, al_size=None, mode='softmax'):
+        self.al_data = al_data
+        self.pool_indices = self.al_data.pool.indices
+        self.al_size = al_size
+        self.mode = mode
+        self.ents = None
+        self.source_ids = None
+    
+    def information_for_acquisition(self, model):
+        pool_loader = self.al_data.get_pool_loader(64)
+        self.indices = self.al_data.pool.indices
+        self.ents = calc_ent_per_point_batched(model, pool_loader)
+        return None
+
+    def return_indices(self):
+        candidate_batch = get_stochastic_samples(
+            torch.Tensor(self.ents), coldness=1, batch_size=self.al_size,
+            mode=self.mode)
+        return self.indices[candidate_batch.indices]
+    
 class EntropyPerSourceNLargest(ActiveLearningAcquisitions):
     def __init__(self, al_data=None, al_size=None, n=1, num_sources=None, within_source_acquisition='random'):
         self.al_data = al_data
@@ -275,6 +300,355 @@ class EntropyUniformSources(ActiveLearningAcquisitions):
             sorted_by_ent_one_source = [ind for ent, ind in sorted_by_ent if ind < self.al_data.source_idx[source_id+1] and ind > self.al_data.source_idx[source_id]][:num_points_per_s]
             final_indices.extend(sorted_by_ent_one_source)
         return final_indices
+
+
+def _badge_init_centers(embs, probs, n):
+    """K-means++ initialization on gradient embeddings for BADGE.
+
+    Uses the speedup from Zhang et al. (Appendix D, https://arxiv.org/abs/2306.09910)
+    which avoids materializing the full gradient embedding matrix by decomposing
+    the distance computation into embedding and probability components.
+    """
+    m = len(embs)
+    emb_norms_square = np.sum(embs ** 2, axis=-1)
+
+    max_inds = np.argmax(probs, axis=-1)
+    probs = -1 * probs
+    probs[np.arange(m), max_inds] += 1
+    prob_norms_square = np.sum(probs ** 2, axis=-1)
+
+    chosen = set()
+    chosen_list = []
+    mu = None
+    D2 = None
+
+    for _ in range(n):
+        if len(chosen) == 0:
+            ind = np.argmax(prob_norms_square * emb_norms_square)
+            mu = [((probs[ind], prob_norms_square[ind]),
+                   (embs[ind], emb_norms_square[ind]))]
+            X1_vec, X1_norm_square = probs, prob_norms_square
+            X2_vec, X2_norm_square = embs, emb_norms_square
+            Y1_vec, Y1_norm_square = mu[0][0]
+            Y2_vec, Y2_norm_square = mu[0][1]
+            D2 = (X1_norm_square * X2_norm_square
+                  + Y1_norm_square * Y2_norm_square
+                  - 2 * (X1_vec @ Y1_vec) * (X2_vec @ Y2_vec))
+            D2 = np.sqrt(np.clip(D2, a_min=0, a_max=None)).ravel().astype(float)
+            D2[ind] = 0
+        else:
+            Y1_vec, Y1_norm_square = mu[-1][0]
+            Y2_vec, Y2_norm_square = mu[-1][1]
+            newD = (prob_norms_square * emb_norms_square
+                    + Y1_norm_square * Y2_norm_square
+                    - 2 * (probs @ Y1_vec) * (embs @ Y2_vec))
+            newD = np.sqrt(np.clip(newD, a_min=0, a_max=None)).ravel().astype(float)
+            D2 = np.minimum(D2, newD)
+            D2[chosen_list] = 0
+            Ddist = (D2 ** 2) / (D2 ** 2).sum()
+            customDist = stats.rv_discrete(
+                name='custm', values=(np.arange(len(Ddist)), Ddist))
+            ind = customDist.rvs(size=1)[0]
+            while ind in chosen:
+                ind = customDist.rvs(size=1)[0]
+            mu.append(((probs[ind], prob_norms_square[ind]),
+                       (embs[ind], emb_norms_square[ind])))
+        chosen.add(ind)
+        chosen_list.append(ind)
+
+    return chosen_list
+
+
+class Badge(ActiveLearningAcquisitions):
+    """BADGE: Batch Active learning by Diverse Gradient Embeddings.
+
+    Selects a batch of points from the pool by computing gradient embeddings
+    (approximated via the predicted class probabilities and penultimate-layer
+    embeddings) and then choosing a diverse subset using k-means++ initialization.
+
+    Reference: Ash et al., "Deep Batch Active Learning by Diverse, Uncertain
+    Gradient Lower Bounds", ICLR 2020.
+    """
+    def __init__(self, al_data=None, al_size=None):
+        self.al_data = al_data
+        self.al_size = al_size
+        self.pool_indices = None
+        self.embs = None
+        self.probs = None
+
+    def information_for_acquisition(self, model):
+        pool_loader = self.al_data.get_pool_loader()
+        self.pool_indices = self.al_data.pool.indices
+        device = next(model.parameters()).device
+
+        all_embs = []
+        all_probs = []
+        model.eval()
+        with torch.no_grad():
+            for batch in pool_loader:
+                data = batch['data'].to(device)
+                # get penultimate layer embeddings
+                emb = model.deterministic_forward_impl(data)
+                # get class probabilities through the full forward pass
+                logits = model.mc_forward_impl(emb)
+                prob = F.softmax(logits, dim=-1)
+                all_embs.append(emb.cpu().numpy())
+                all_probs.append(prob.cpu().numpy())
+
+        self.embs = np.concatenate(all_embs, axis=0)
+        self.probs = np.concatenate(all_probs, axis=0)
+        return None
+
+    def return_indices(self):
+        chosen_list = _badge_init_centers(
+            self.embs, self.probs, self.al_size)
+        return self.pool_indices[chosen_list]
+
+
+def _furthest_first(X_pool, X_labeled, n):
+    """Greedy furthest-first traversal.
+
+    Iteratively selects the pool point whose minimum distance to all
+    already-selected and labeled points is largest.
+    """
+    m = X_pool.shape[0]
+    if X_labeled.shape[0] == 0:
+        min_dist = np.full(m, float("inf"))
+    else:
+        dist_ctr = pairwise_distances(X_pool, X_labeled)
+        min_dist = np.amin(dist_ctr, axis=1)
+
+    idxs = []
+    for _ in range(n):
+        idx = min_dist.argmax()
+        idxs.append(idx)
+        dist_new_ctr = pairwise_distances(X_pool, X_pool[[idx], :])
+        min_dist = np.minimum(min_dist, dist_new_ctr[:, 0])
+
+    return idxs
+
+
+class CoreSet(ActiveLearningAcquisitions):
+    """CoreSet active learning via greedy furthest-first traversal.
+
+    Computes penultimate-layer embeddings for all data (pool + train),
+    then greedily selects pool points that are maximally distant from
+    the already-labeled set, approximating a coreset.
+
+    Reference: Sener & Savarese, "Active Learning for Convolutional
+    Neural Networks: A Core-Set Approach", ICLR 2018.
+    """
+    def __init__(self, al_data=None, al_size=None):
+        self.al_data = al_data
+        self.al_size = al_size
+        self.pool_embs = None
+        self.train_embs = None
+        self.pool_indices = None
+
+    def information_for_acquisition(self, model):
+        self.pool_indices = self.al_data.pool.indices
+        device = next(model.parameters()).device
+        model.eval()
+
+        def _get_embeddings(loader):
+            embs = []
+            with torch.no_grad():
+                for batch in loader:
+                    data = batch['data'].to(device)
+                    emb = model.deterministic_forward_impl(data)
+                    embs.append(emb.cpu().numpy())
+            return np.concatenate(embs, axis=0)
+
+        self.pool_embs = _get_embeddings(self.al_data.get_pool_loader())
+
+        train_loader = self.al_data.get_train_and_test_and_val_loader(
+            batch_size=self.al_data.batch_size)[0]
+        self.train_embs = _get_embeddings(train_loader)
+        return None
+
+    def return_indices(self):
+        chosen = _furthest_first(
+            self.pool_embs, self.train_embs, self.al_size)
+        return self.pool_indices[chosen]
+
+
+def _bait_inverse(mat):
+    """Numerically stable matrix inverse using torch.linalg.solve."""
+    I = torch.eye(mat.size(-1), dtype=mat.dtype, device=mat.device).expand_as(mat)
+    return torch.linalg.solve(mat, I)
+
+
+@torch.no_grad()
+def _get_exp_grad_representations(logits, features, device='cpu'):
+    """Compute expected gradient representations for BAIT.
+
+    For each sample, computes sqrt(p(y|x)) * (e_y - p(y|x)) otimes features,
+    giving a (num_samples, num_classes, num_classes * feature_dim) tensor.
+    """
+    probas = logits.softmax(-1).to(device)
+    features = features.to(device)
+    num_classes = logits.size(-1)
+    # factor[c, n, :] = e_c - p(y|x_n)
+    factor = (torch.eye(num_classes, device=device)[:, None] - probas)
+    # outer product with features, then flatten last two dims
+    embedding_batch = torch.einsum("jnh,nd->njhd", factor, features).flatten(2)
+    # weight by sqrt(p(y|x))
+    embedding_batch = torch.sqrt(probas)[:, :, None] * embedding_batch
+    return embedding_batch
+
+
+@torch.no_grad()
+def _bait_select_forward_backward(repr_unlabeled, acq_size, fisher_all,
+                                  fisher_labeled, lmb=1, num_labeled=0, device='cpu'):
+    """Greedy forward selection (2x oversample) then backward pruning for BAIT."""
+    dim = repr_unlabeled.shape[-1]
+    rank = repr_unlabeled.shape[-2]
+
+    currentInv = _bait_inverse(
+        lmb * torch.eye(dim, device=device) +
+        fisher_labeled.to(device) * num_labeled / (num_labeled + acq_size)
+    )
+    repr_unlabeled = repr_unlabeled * np.sqrt(acq_size / (num_labeled + acq_size))
+
+    fisher_all = fisher_all.to(device)
+    currentInv = currentInv.to(device)
+
+    indsAll = []
+    over_sample = 2
+    # Forward selection
+    for i in range(int(over_sample * acq_size)):
+        xt_ = repr_unlabeled.to(device)
+        innerInv = _bait_inverse(
+            torch.eye(rank, device=device) + xt_ @ currentInv @ xt_.transpose(1, 2))
+        innerInv[torch.where(torch.isinf(innerInv))] = (
+            torch.sign(innerInv[torch.where(torch.isinf(innerInv))]) * np.finfo('float32').max)
+        traceEst = torch.diagonal(
+            xt_ @ currentInv @ fisher_all @ currentInv @ xt_.transpose(1, 2) @ innerInv,
+            dim1=-2, dim2=-1).sum(-1)
+        traceEst = traceEst.detach().cpu().numpy()
+        for j in np.argsort(traceEst)[::-1]:
+            if j not in indsAll:
+                ind = j
+                break
+        indsAll.append(ind)
+
+        # Low-rank update
+        del xt_
+        torch.cuda.empty_cache()
+        xt_ = repr_unlabeled[ind].unsqueeze(0).to(device)
+        innerInv = _bait_inverse(
+            torch.eye(rank, device=device) + xt_ @ currentInv @ xt_.transpose(1, 2))
+        currentInv = (currentInv - currentInv @ xt_.transpose(1, 2) @ innerInv @ xt_ @ currentInv)[0]
+        del xt_, innerInv
+        torch.cuda.empty_cache()
+
+    # Backward pruning
+    for i in range(len(indsAll) - acq_size):
+        xt_ = repr_unlabeled[indsAll].to(device)
+        mat = -1 * torch.eye(rank, device=device) + xt_ @ currentInv @ xt_.transpose(1, 2)
+        innerInv = _bait_inverse(mat)
+        traceEst = torch.diagonal(
+            xt_ @ currentInv @ fisher_all @ currentInv @ xt_.transpose(1, 2) @ innerInv,
+            dim1=-2, dim2=-1).sum(-1)
+        delInd = torch.argmin(-1 * traceEst).item()
+
+        xt_ = repr_unlabeled[indsAll[delInd]].unsqueeze(0).to(device)
+        innerInv = _bait_inverse(
+            -1 * torch.eye(rank, device=device) + xt_ @ currentInv @ xt_.transpose(1, 2))
+        currentInv = (currentInv - currentInv @ xt_.transpose(1, 2) @ innerInv @ xt_ @ currentInv)[0]
+        del indsAll[delInd]
+
+    return indsAll
+
+
+class Bait(ActiveLearningAcquisitions):
+    """BAIT: Bayesian-inspired Active learning by Information from Training.
+
+    Selects a batch that maximally reduces the Fisher information gap between
+    the full data and labeled data, using greedy forward-backward selection
+    with Woodbury identity updates.
+
+    Reference: Ash et al., "Gone Fishing: Neural Active Learning with Fisher
+    Embeddings", NeurIPS 2021.
+    """
+    def __init__(self, al_data=None, al_size=None, lmb=1, fisher_batch_size=32):
+        self.al_data = al_data
+        self.al_size = al_size
+        self.lmb = lmb
+        self.fisher_batch_size = fisher_batch_size
+        self.pool_indices = None
+        self.repr_unlabeled = None
+        self.fisher_all = None
+        self.fisher_labeled = None
+        self.num_labeled = None
+
+    def information_for_acquisition(self, model):
+        self.pool_indices = self.al_data.pool.indices
+        device = next(model.parameters()).device
+        model.eval()
+
+        # Extract features and logits from pool
+        pool_features, pool_logits = [], []
+        with torch.no_grad():
+            for batch in self.al_data.get_pool_loader():
+                data = batch['data'].to(device)
+                emb = model.deterministic_forward_impl(data)
+                logits = model.mc_forward_impl(emb)
+                pool_features.append(emb.cpu())
+                pool_logits.append(logits.cpu())
+        pool_features = torch.cat(pool_features, dim=0)
+        pool_logits = torch.cat(pool_logits, dim=0)
+
+        # Extract features and logits from labeled/train data
+        train_loader = self.al_data.get_train_and_test_and_val_loader(
+            batch_size=self.al_data.batch_size)[0]
+        train_features, train_logits = [], []
+        with torch.no_grad():
+            for batch in train_loader:
+                data = batch['data'].to(device)
+                emb = model.deterministic_forward_impl(data)
+                logits = model.mc_forward_impl(emb)
+                train_features.append(emb.cpu())
+                train_logits.append(logits.cpu())
+        train_features = torch.cat(train_features, dim=0)
+        train_logits = torch.cat(train_logits, dim=0)
+        self.num_labeled = len(train_features)
+
+        # Compute gradient representations
+        repr_unlabeled = _get_exp_grad_representations(
+            pool_logits, pool_features, device='cpu')
+        repr_labeled = _get_exp_grad_representations(
+            train_logits, train_features, device='cpu')
+        repr_all = torch.cat((repr_unlabeled, repr_labeled), dim=0)
+
+        # Build Fisher information matrices (full approximation)
+        fisher_dim = (repr_all.size(-1), repr_all.size(-1))
+
+        self.fisher_all = torch.zeros(fisher_dim)
+        dl = DataLoader(TensorDataset(repr_all), batch_size=self.fisher_batch_size, shuffle=False)
+        for batch_data in dl:
+            repr_batch = batch_data[0]
+            term = torch.matmul(repr_batch.transpose(1, 2), repr_batch)
+            self.fisher_all += torch.mean(term, dim=0)
+
+        self.fisher_labeled = torch.zeros(fisher_dim)
+        dl = DataLoader(TensorDataset(repr_labeled), batch_size=self.fisher_batch_size, shuffle=False)
+        for batch_data in dl:
+            repr_batch = batch_data[0]
+            term = torch.matmul(repr_batch.transpose(1, 2), repr_batch)
+            self.fisher_labeled += torch.mean(term, dim=0)
+
+        self.repr_unlabeled = repr_unlabeled
+        return None
+
+    def return_indices(self):
+        device = 'cuda' if torch.cuda.is_available() else 'cpu'
+        chosen = _bait_select_forward_backward(
+            self.repr_unlabeled, self.al_size,
+            self.fisher_all, self.fisher_labeled,
+            lmb=self.lmb, num_labeled=self.num_labeled,
+            device=device)
+        return self.pool_indices[chosen]
 
 
 class EPIG_largest_entropy_source(ActiveLearningAcquisitions):

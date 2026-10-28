@@ -11,7 +11,7 @@ import numpy as np
 import collections
 import math
 from fmow_dataset import FMoWDataset
-
+from torch.utils.data import ConcatDataset
 def waterbirds_n_sources(num_minority_points, num_majority_points, n_maj_sources=3,
                metadata_path='metadata_largerv2.csv', root_dir='data/', img_size=None):
     use_cuda = True
@@ -81,7 +81,6 @@ def waterbirds_n_sources(num_minority_points, num_majority_points, n_maj_sources
 def celeba_n_sources(num_minority_points, num_majority_points, n_maj_sources = 3, root_dir='/tmp/', img_size=None):
     #  minority group is mb fnb
     # celeba dataset must be moved with the following command to /tmp/
-    # cp -r /network/scratch/m/mizu.nishikawa-toomey/celeba /tmp/
     if img_size != None:
         trans = transforms.Compose([transforms.Resize((img_size, img_size)), transforms.PILToTensor()])
     else:
@@ -152,34 +151,6 @@ def celeba_n_sources(num_minority_points, num_majority_points, n_maj_sources = 3
     return test_mb, data_sources, val_data_dict, test_data_dict
 
 
-def iwildcam_n_sources(n_sources, max_training_data_size=None, img_size=None):
-    if img_size == None:
-        img_size = 512
-    trans = transforms.Compose(
-        [transforms.Resize((img_size, img_size)), transforms.ToTensor()])
-
-
-    dataset = IWildCamDataset(root_dir='/network/scratch/m/mizu.nishikawa-toomey')
-    points = dataset.list_number_of_points_per_env()
-    sorted_points = {k: v for k, v in sorted(points.items(), key=lambda item: item[1])}
-    sorted_keys_top_15 = [*sorted_points.keys()][-15:]
-    # [101, 255, 188, 120, 2, 296, 307, 221, 139, 26, 54, 265, 230, 187, 288]
-    sorted_values_top_15 = [*sorted_points.values()][-15:]
-    # [3020, 3176, 3441, 3499, 3520, 3550, 3559, 3722, 3766, 3960, 3990, 4010, 4439, 7600, 8494]
-    data_sources = collections.defaultdict()
-    data_sources_test = collections.defaultdict()
-    for i in range(n_sources):
-        testing = dataset.get_subset_based_on_metadata(
-            sorted_keys_top_15[-i-1], index_col='location_remapped', sample_idx=[j for j in range(200)], transform=trans)
-        if max_training_data_size == None:
-            sample_idx = [j for j in range(200, sorted_values_top_15[-i-1])]
-        else:
-            sample_idx = [j for j in range(200, max_training_data_size + 200)]
-        training = dataset.get_subset_based_on_metadata(sorted_keys_top_15[-i-1], index_col='location_remapped', sample_idx=sample_idx,
-                                                        transform=trans)
-        data_sources[sorted_keys_top_15[-i-1]] = training
-        data_sources_test[sorted_keys_top_15[-i-1]] = testing
-    return dataset, data_sources, data_sources_test
 
 def camelyon17(max_training_data_size, source_proportions=[], img_size=None):
     if len(source_proportions) >0:
@@ -219,6 +190,45 @@ def camelyon17(max_training_data_size, source_proportions=[], img_size=None):
         data_sources_val[i] = val
     return dataset, data_sources, data_sources_val, data_sources_test
 
+def camelyon17_2sources(max_training_data_size, source_proportions=[], img_size=None):
+    if len(source_proportions) >0:
+        assert math.isclose(sum(source_proportions),1, rel_tol=0.02)
+    if img_size == None:
+        img_size = 96
+    trans = transforms.Compose(
+        [transforms.Resize((img_size, img_size)), transforms.ToTensor()])
+    dataset = Camelyon17Dataset(root_dir='/tmp/')
+    index_col = 0
+    max_points = dataset.list_number_of_points_per_source()
+    print(max_points)
+    data_sources = collections.defaultdict()
+    data_sources_test = collections.defaultdict()
+    data_sources_val = collections.defaultdict()
+    rng_state = np.random.get_state()
+    for i in range(5):
+        testing = dataset.get_subset_based_on_metadata(
+            rng_state, i, index_col, sample_idx=[j for j in range(400)],
+            transform=trans, source_id=i)
+        sample_idx_val = [j for j in range(400, 800)]
+        val = dataset.get_subset_based_on_metadata(rng_state, i, index_col, sample_idx=sample_idx_val,
+                                                        transform=trans, source_id=i)
+        if max_training_data_size == None:
+            sample_idx_train = [j for j in range(800, max_points[i])]
+        else:
+            if len(source_proportions) == 0:
+                data_size = max_training_data_size // 5
+            else:
+                data_size = int(max_training_data_size*source_proportions[i])
+                sample_idx_train = [j for j in range(800, data_size)]
+        training = dataset.get_subset_based_on_metadata(rng_state,
+                                                        i, index_col, sample_idx=sample_idx_train,
+                                                        transform=trans, source_id=i)
+        data_sources[i] = training
+        data_sources_test[i] = testing
+        data_sources_val[i] = val
+    data_sources = {0: data_sources[0], 1: ConcatDataset([data_sources[i] for i in range(1,5)])}
+    return dataset, data_sources, data_sources_val, data_sources_test
+
 def camelyon17_ood(max_training_data_size, group_proportions=[], test_source=0, img_size=None):
     if len(group_proportions) >0:
         assert math.isclose(sum(group_proportions),1, rel_tol=0.02)
@@ -255,40 +265,6 @@ def camelyon17_ood(max_training_data_size, group_proportions=[], test_source=0, 
 
     return dataset, data_sources, data_sources_test
 
-def fmow(max_training_data_size, group_proportions=[], img_size=None, num_sources=5, test_size=400):
-    if len(group_proportions) >0:
-        assert math.isclose(sum(group_proportions),1, rel_tol=0.02), f"group proportions dont sum to one, sums to {sum(group_proportions)}"
-    
-    if img_size == None:
-        img_size = 224
-    trans = transforms.Compose(
-        [transforms.Resize((img_size, img_size)), transforms.ToTensor()])
-    
-    dataset = FMoWDataset(root_dir='/network/scratch/m/mizu.nishikawa-toomey')
-    index_col = 0
-    max_points = dataset.list_number_of_points_per_source()
-    print(f"number of points in each source in whole dataset {max_points}")
-    data_sources = collections.defaultdict()
-    data_sources_test = collections.defaultdict()
-    rng_state = np.random.get_state()
-    for i in range(num_sources):
-        testing = dataset.get_subset_based_on_metadata(rng_state, i, index_col, sample_idx=[j for j in range(test_size)], transform=trans, source_id=i)
-        if max_training_data_size == None:
-            sample_idx_train = [j for j in range(test_size, max_points[i])]
-            data_size = len(sample_idx_train)
-        else:
-            if len(group_proportions) == 0:
-                data_size = max_training_data_size // 5
-            else:
-                data_size = int(max_training_data_size*group_proportions[i])
-            sample_idx_train = [j for j in range(test_size, data_size + test_size)]
-        assert max_points[i] >= data_size + test_size, f"for source {i}, requested points {data_size + test_size} is larger than availabe data size {max_points[i]}"
-
-        training = dataset.get_subset_based_on_metadata(rng_state, i, index_col, sample_idx=sample_idx_train,
-                                                        transform=trans, source_id=i)
-        data_sources[i] = training
-        data_sources_test[i] = testing
-    return dataset, data_sources, data_sources_test
 
 def fmow_ood(max_training_data_size, group_proportions=[], img_size=None, num_sources=5, test_size=400, test_source=0):
     if len(group_proportions) >0:
@@ -341,7 +317,7 @@ def cmnist_n_sources(num_minority_points, num_majority_points,
                               causal_noise=causal_noise,
                               transform=trans, start_idx=start_idx, num_samples=num_minority_points*multiplier, 
                               red=1, source_id=0, num_digits_per_target=num_digits_per_target,
-                              binary_classification=binary_classification)
+                              binary_classification=binary_classification, train=True)
     data_sources[0] = dataset
     start_idx += num_minority_points*multiplier
 
@@ -351,7 +327,7 @@ def cmnist_n_sources(num_minority_points, num_majority_points,
                                   causal_noise=causal_noise,
                                   transform=trans, start_idx=start_idx, num_samples=num_majority_points_per_group*multiplier, 
                                   red=0, source_id=i, num_digits_per_target=num_digits_per_target,
-                                  binary_classification=binary_classification)
+                                  binary_classification=binary_classification, train=True)
         start_idx += num_majority_points_per_group*multiplier
         data_sources[i] = dataset
 
@@ -359,50 +335,50 @@ def cmnist_n_sources(num_minority_points, num_majority_points,
                                         causal_noise=0,
                                         transform=trans, start_idx=start_idx, num_samples=5000*multiplier,
                                         source_id=0, red=0, specified_class = 0,
-                                        num_digits_per_target=num_digits_per_target,binary_classification=binary_classification)
+                                        num_digits_per_target=num_digits_per_target,binary_classification=binary_classification, train=True)
     datasety1g_val = ColoredMNISTRAM(root='./data', spurious_noise=0, 
                                         causal_noise=0,
                                         transform=trans, start_idx=start_idx, num_samples=5000*multiplier,
                                         source_id=0, red=0, specified_class =1,
-                                        num_digits_per_target=num_digits_per_target,binary_classification=binary_classification)
+                                        num_digits_per_target=num_digits_per_target,binary_classification=binary_classification, train=True)
 
     start_idx += 5000
     datasety0g_val = ColoredMNISTRAM(root='./data', spurious_noise=0, 
                                       causal_noise=0, specified_class=0,
                                       transform=trans, start_idx=start_idx, num_samples=5000*multiplier,
                                       source_id=1, red=1, num_digits_per_target=num_digits_per_target,
-                                      binary_classification=binary_classification)
+                                      binary_classification=binary_classification,train=True)
 
     datasety1r_val = ColoredMNISTRAM(root='./data', spurious_noise=0, 
                                         causal_noise=0, specified_class=1,
                                         transform=trans, start_idx=start_idx, num_samples=5000*multiplier,
                                         source_id=1, red=1,num_digits_per_target=num_digits_per_target,
-                                        binary_classification=binary_classification)
+                                        binary_classification=binary_classification,train=True)
 
-    start_idx += 5000
+    start_idx = 0
     datasety0r_test = ColoredMNISTRAM(root='./data', spurious_noise=0, 
                                         causal_noise=0,
                                         transform=trans, start_idx=start_idx, num_samples=5000*multiplier,
                                         source_id=0, red=0, specified_class = 0,
-                                        num_digits_per_target=num_digits_per_target,binary_classification=binary_classification)
+                                        num_digits_per_target=num_digits_per_target,binary_classification=binary_classification,train=False)
     datasety1g_test = ColoredMNISTRAM(root='./data', spurious_noise=0, 
                                         causal_noise=0,
                                         transform=trans, start_idx=start_idx, num_samples=5000*multiplier,
                                         source_id=0, red=0, specified_class =1,
-                                        num_digits_per_target=num_digits_per_target,binary_classification=binary_classification)
+                                        num_digits_per_target=num_digits_per_target,binary_classification=binary_classification, train=False)
 
     start_idx += 5000
     datasety0g_test = ColoredMNISTRAM(root='./data', spurious_noise=0, 
                                       causal_noise=0, specified_class=0,
                                       transform=trans, start_idx=start_idx, num_samples=5000*multiplier,
                                       source_id=1, red=1,num_digits_per_target=num_digits_per_target,
-                                      binary_classification=binary_classification)
+                                      binary_classification=binary_classification,train=False)
 
     datasety1r_test = ColoredMNISTRAM(root='./data', spurious_noise=0, 
                                         causal_noise=0, specified_class=1,
                                         transform=trans, start_idx=start_idx, num_samples=5000*multiplier,
                                         source_id=1, red=1,num_digits_per_target=num_digits_per_target,
-                                        binary_classification=binary_classification)
+                                        binary_classification=binary_classification,train=False)
 
     data_sources_val = {'y0r_val': datasety0r_val, 'y1r_val': datasety1r_val,
                         'y0g_val': datasety0g_val, 'y1g_val': datasety1g_val}
@@ -414,18 +390,15 @@ def cmnist_n_sources(num_minority_points, num_majority_points,
 
 def cmnist_10_n_sources(num_minority_points, num_majority_points,
                         n_maj_sources, causal_noise=0, spurious_noise=0, num_digits_per_target=5, binary_classification=False):
+    multiplier = 1
     trans = transforms.Compose([transforms.ToTensor()])
     start_idx = 0
     data_sources = collections.defaultdict()
-    if num_digits_per_target == 1:
-        multiplier = 5
-    else:
-        multiplier = 1
     dataset = ColoredMNISTRAM(root='./data', spurious_noise=spurious_noise, 
                               causal_noise=causal_noise,
                               transform=trans, start_idx=start_idx, num_samples=num_minority_points*multiplier, 
                               red=1, source_id=0, num_digits_per_target=num_digits_per_target,
-                              binary_classification=binary_classification)
+                              binary_classification=binary_classification, train=True)
     data_sources[0] = dataset
     start_idx += num_minority_points*multiplier
 
@@ -435,44 +408,48 @@ def cmnist_10_n_sources(num_minority_points, num_majority_points,
                                   causal_noise=causal_noise,
                                   transform=trans, start_idx=start_idx, num_samples=num_majority_points_per_group*multiplier, 
                                   red=0, source_id=i, num_digits_per_target=num_digits_per_target,
-                                  binary_classification=binary_classification)
+                                  binary_classification=binary_classification, train=True)
         start_idx += num_majority_points_per_group*multiplier
         data_sources[i] = dataset
-
+        
     val_dict = collections.defaultdict()
     test_dict = collections.defaultdict()
     for i in range(10):
         datasetyir_val = ColoredMNISTRAM(root='./data', spurious_noise=0, 
                                          causal_noise=0,
                                          transform=trans, start_idx=start_idx, num_samples=5000*multiplier,
-                                         source_id=0, red=0, specified_class = i,
-                                         num_digits_per_target=num_digits_per_target,binary_classification=binary_classification)
+                                         source_id=0, red=1, specified_class = i,
+                                         num_digits_per_target=1,
+                                         binary_classification=False, train=True)
         val_dict[f'{i}_r'] = datasetyir_val
+
     start_idx += 5000
     for i in range(10):
         datasetyig_val = ColoredMNISTRAM(root='./data', spurious_noise=0, 
                                          causal_noise=0,
                                          transform=trans, start_idx=start_idx, num_samples=5000*multiplier,
                                          source_id=0, red=0, specified_class = i,
-                                         num_digits_per_target=num_digits_per_target,binary_classification=binary_classification)
+                                         num_digits_per_target=1,
+                                         binary_classification=False,  train=True)
         val_dict[f'{i}_g'] = datasetyig_val
-    start_idx += 5000
+    start_idx = 0
     for i in range(10):
         datasetyir_test = ColoredMNISTRAM(root='./data', spurious_noise=0, 
-                                         causal_noise=0,
-                                         transform=trans, start_idx=start_idx, num_samples=5000*multiplier,
-                                         source_id=0, red=1, specified_class = i,
-                                         num_digits_per_target=num_digits_per_target,binary_classification=binary_classification)
+                                          causal_noise=0,
+                                          transform=trans, start_idx=start_idx, num_samples=5000*multiplier,
+                                          source_id=0, red=1, specified_class = i,
+                                          num_digits_per_target=1,
+                                          binary_classification=False, train=False)
         test_dict[f'{i}_r'] = datasetyir_test
     start_idx += 5000
     for i in range(10):
         datasetyig_test = ColoredMNISTRAM(root='./data', spurious_noise=0, 
-                                         causal_noise=0,
-                                         transform=trans, start_idx=start_idx, num_samples=5000*multiplier,
-                                         source_id=0, red=1, specified_class = i,
-                                         num_digits_per_target=num_digits_per_target,binary_classification=binary_classification)
+                                          causal_noise=0,
+                                          transform=trans, start_idx=start_idx, num_samples=5000*multiplier,
+                                          source_id=0, red=0, specified_class = i,
+                                          num_digits_per_target=1,
+                                          binary_classification=False,  train=False)
         test_dict[f'{i}_g'] =  datasetyig_test
-
 
     return dataset, data_sources, test_dict, val_dict
 
