@@ -9,10 +9,11 @@ import matplotlib.pyplot as plt
 import matplotlib as mpl
 
 
-def get_runs(name):
-    api = wandb.Api(timeout=19)
-    #return api.runs('mizunt/uq_test_celeba_minprops')
-    return api.runs(name)
+from tools import get_cached_runs
+
+
+def get_runs(name, filters=None, force_refresh=False):
+    return get_cached_runs(name, filters or {}, force_refresh=force_refresh, timeout=19)
 
 def score_ordering_sim(dataframe_test, dataframe_ent):
     # Given two dataframes each containing rows of datasizes
@@ -83,7 +84,10 @@ def process_results(runs, remove_column='wb ent', column_rename_ent={'mnb_ent':0
     full_order = True
     results_all = {}
     for run_ in runs:
-        results = run_.history()
+        if isinstance(run_, dict):
+            results = run_["history"]
+        else:
+            results = run_.history()
         try:
             results = results.set_index('data size')
         except:
