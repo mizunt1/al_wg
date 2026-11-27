@@ -12,10 +12,11 @@ import pandas as pd
 import matplotlib.pyplot as plt
 from collections import defaultdict
 
-def get_runs(name, filters):
-    api = wandb.Api(timeout=19)
-    #return api.runs('mizunt/uq_test_celeba_minprops')
-    return api.runs(name, filters=filters)
+from tools import get_cached_runs
+
+
+def get_runs(name, filters, force_refresh=False):
+    return get_cached_runs(name, filters, force_refresh=force_refresh, timeout=19)
 
 def get_dataframe(name, acquisitions=None):
     """
@@ -36,8 +37,12 @@ def get_dataframe(name, acquisitions=None):
     
     run_id = 0
     for run_ in runs:
-        df = run_.history()
-        json_cfg = json.loads(run_.json_config)
+        if isinstance(run_, dict):
+            df = run_["history"]
+            json_cfg = json.loads(run_["json_config"])
+        else:
+            df = run_.history()
+            json_cfg = json.loads(run_.json_config)
         
         acq = json_cfg.get("acquisition", None)
         if acq is None:
